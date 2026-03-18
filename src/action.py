@@ -1,0 +1,163 @@
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass
+
+from .github_client import COMMENT_MARKER, GitHubClient
+from .metrics import FunctionFinding, aggregate_score, rank_findings, score_function
+from .parser import parse_python_functions
+from .suggestions import deterministic_suggestions
+
+
+@dataclass(frozen=True)
+class PullRequestContext:
+    number: int
+    head_sha: str
+
+
+def main() -> None:
+    token = _required_env("GITHUB_TOKEN")
+    repository = _required_env("GITHUB_REPOSITORY")
+    event_path = _required_env("GITHUB_EVENT_PATH")
+    api_url = os.getenv("GITHUB_API_URL", "https://api.github.com")
+
+    payload = _load_json(event_path)
+    pr_context = _extract_pr_context(payload)
+    if pr_context is None:
+        print("MindfulPR: no pull_request payload found, skipping.")
+        return
+
+    client = GitHubClient(token=token, repository=repository, api_url=api_url)
+    findings = analyze_pull_request(client=client, pr_context=pr_context)
+    comment_body = build_summary_comment(findings)
+    client.upsert_pr_comment(pr_context.number, comment_body)
+
+    print(f"MindfulPR: analyzed {len(findings)} functions and posted summary comment.")
+
+
+def analyze_pull_request(client: GitHubClient, pr_context: PullRequestContext) -> list[FunctionFinding]:
+    findings: list[FunctionFinding] = []
+
+    files = client.list_pull_request_files(pr_context.number)
+    for changed_file in files:
+        path = changed_file.get("filename", "")
+        status = changed_file.get("status", "")
+        if not path.endswith(".py"):
+            continue
+        if status == "removed":
+            continue
+
+        source = client.get_file_content(path, pr_context.head_sha)
+        if not source.strip():
+            continue
+
+        for function_metrics in parse_python_functions(source, file_path=path):
+            breakdown = score_function(function_metrics)
+            findings.append(FunctionFinding(metrics=function_metrics, breakdown=breakdown))
+
+    return rank_findings(findings)
+
+
+def build_summary_comment(findings: list[FunctionFinding]) -> str:
+    overall_score = aggregate_score([finding.breakdown for finding in findings])
+    risk_counts = {
+        "HIGH": sum(1 for finding in findings if finding.breakdown.band == "HIGH"),
+        "MEDIUM": sum(1 for finding in findings if finding.breakdown.band == "MEDIUM"),
+        "LOW": sum(1 for finding in findings if finding.breakdown.band == "LOW"),
+    }
+
+    lines = [
+        COMMENT_MARKER,
+        "## MindfulPR Cognitive Load Summary",
+        "",
+        f"- Overall cognitive load score: **{overall_score}/100**",
+        f"- Functions analyzed: **{len(findings)}**",
+        f"- Risk bands: **HIGH {risk_counts['HIGH']}** | **MEDIUM {risk_counts['MEDIUM']}** | **LOW {risk_counts['LOW']}**",
+        "",
+        "This report maps code structure to likely review effort using working-memory and cognitive-load signals.",
+        "",
+    ]
+
+    if not findings:
+        lines.extend(
+            [
+                "No Python functions were detected in this pull request.",
+                "",
+                "If this PR modifies non-Python files, language support can be expanded in a later phase.",
+            ]
+        )
+        return "\n".join(lines)
+
+    lines.extend(
+        [
+            "### Highest Load Functions",
+            "",
+            "| File | Function | Score | Vars | Nesting | Complexity | LOC | Band |",
+            "| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |",
+        ]
+    )
+
+    for finding in findings[:10]:
+        metrics = finding.metrics
+        breakdown = finding.breakdown
+        lines.append(
+            "| "
+            f"`{metrics.file_path}` | `{metrics.qualified_name}` | {breakdown.score} "
+            f"| {metrics.variable_count} | {metrics.max_nesting_depth} "
+            f"| {metrics.cyclomatic_complexity} | {metrics.loc} | **{breakdown.band}** |"
+        )
+
+    high_load = [finding for finding in findings if finding.breakdown.band == "HIGH"]
+    if high_load:
+        lines.extend(["", "### Suggested Refactors for Highest Load Functions", ""])
+        for finding in high_load[:3]:
+            suggestions = deterministic_suggestions(finding.metrics)
+            lines.append(
+                f"- `{finding.metrics.qualified_name}` in `{finding.metrics.file_path}`: {suggestions[0]}"
+            )
+
+    lines.extend(
+        [
+            "",
+            "### Metric Rationale",
+            "",
+            "- **Variables in scope** approximate working memory demand during review.",
+            "- **Nesting depth** approximates context-switching and stack-tracking burden.",
+            "- **Cyclomatic complexity** approximates decision-path tracking burden.",
+            "- **Function length** approximates chunking pressure and sustained attention cost.",
+        ]
+    )
+
+    return "\n".join(lines)
+
+
+def _extract_pr_context(payload: dict) -> PullRequestContext | None:
+    pull_request = payload.get("pull_request")
+    if not isinstance(pull_request, dict):
+        return None
+
+    number = pull_request.get("number") or payload.get("number")
+    head = pull_request.get("head", {})
+    head_sha = head.get("sha")
+
+    if number is None or not head_sha:
+        return None
+
+    return PullRequestContext(number=int(number), head_sha=str(head_sha))
+
+
+def _load_json(file_path: str) -> dict:
+    with open(file_path, "r", encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def _required_env(name: str) -> str:
+    value = os.getenv(name)
+    if not value:
+        raise RuntimeError(f"Required environment variable missing: {name}")
+    return value
+
+
+if __name__ == "__main__":
+    main()

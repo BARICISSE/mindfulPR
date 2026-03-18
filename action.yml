@@ -1,0 +1,25 @@
+name: "MindfulPR"
+description: "Analyze pull request cognitive load and post review guidance"
+
+inputs:
+  github-token:
+    description: "GitHub token with pull-request and issue comment permissions"
+    required: true
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.11"
+
+    - name: Install dependencies
+      shell: bash
+      run: pip install -r requirements.txt
+
+    - name: Run MindfulPR
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+      run: python -m src.action
