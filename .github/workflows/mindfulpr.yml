@@ -1,0 +1,22 @@
+name: MindfulPR
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+jobs:
+  analyze-cognitive-load:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run MindfulPR action
+        uses: ./
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
