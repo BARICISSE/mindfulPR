@@ -5,9 +5,12 @@ import os
 from dataclasses import dataclass
 
 from .github_client import COMMENT_MARKER, GitHubClient
+from .js_parser import is_js_available, parse_js_functions
 from .metrics import FunctionFinding, aggregate_score, rank_findings, score_function
 from .parser import parse_python_functions
 from .suggestions import deterministic_suggestions
+
+SUPPORTED_EXTENSIONS = {".py", ".js", ".mjs", ".cjs"}
 
 
 @dataclass(frozen=True)
@@ -43,7 +46,8 @@ def analyze_pull_request(client: GitHubClient, pr_context: PullRequestContext) -
     for changed_file in files:
         path = changed_file.get("filename", "")
         status = changed_file.get("status", "")
-        if not path.endswith(".py"):
+        ext = os.path.splitext(path)[1]
+        if ext not in SUPPORTED_EXTENSIONS:
             continue
         if status == "removed":
             continue
@@ -52,7 +56,7 @@ def analyze_pull_request(client: GitHubClient, pr_context: PullRequestContext) -
         if not source.strip():
             continue
 
-        for function_metrics in parse_python_functions(source, file_path=path):
+        for function_metrics in _parse_file(source, path, ext):
             breakdown = score_function(function_metrics)
             findings.append(FunctionFinding(metrics=function_metrics, breakdown=breakdown))
 
@@ -150,6 +154,17 @@ def _extract_pr_context(payload: dict) -> PullRequestContext | None:
 def _load_json(file_path: str) -> dict:
     with open(file_path, "r", encoding="utf-8") as handle:
         return json.load(handle)
+
+
+def _parse_file(source: str, path: str, ext: str) -> list:
+    if ext == ".py":
+        try:
+            return parse_python_functions(source, file_path=path)
+        except SyntaxError:
+            return []
+    if ext in (".js", ".mjs", ".cjs") and is_js_available():
+        return parse_js_functions(source, file_path=path)
+    return []
 
 
 def _required_env(name: str) -> str:

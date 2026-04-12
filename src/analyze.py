@@ -16,38 +16,50 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src.parser import parse_python_functions
+from src.js_parser import is_js_available, parse_js_functions
 from src.metrics import FunctionFinding, ScoreBreakdown, score_function, aggregate_score, rank_findings
 
+SUPPORTED_EXTENSIONS = {".py", ".js", ".mjs", ".cjs"}
 
-def collect_python_files(directory: str) -> list[str]:
-    """Recursively collect all .py files, skipping common non-source dirs."""
+
+def collect_source_files(directory: str) -> list[str]:
+    """Recursively collect all supported source files, skipping non-source dirs."""
     skip_dirs = {"__pycache__", ".git", ".venv", "venv", "node_modules", ".tox", ".eggs", "dist", "build"}
     paths: list[str] = []
     for root, dirs, files in os.walk(directory):
         dirs[:] = [d for d in dirs if d not in skip_dirs]
         for f in files:
-            if f.endswith(".py"):
+            ext = os.path.splitext(f)[1]
+            if ext in SUPPORTED_EXTENSIONS:
                 paths.append(os.path.join(root, f))
     return sorted(paths)
 
 
-def analyze_directory(directory: str) -> list[FunctionFinding]:
-    """Parse all Python files in a directory and return scored findings."""
-    findings: list[FunctionFinding] = []
-    py_files = collect_python_files(directory)
+def _parse_file(source: str, rel_path: str) -> list:
+    ext = os.path.splitext(rel_path)[1]
+    if ext == ".py":
+        try:
+            return parse_python_functions(source, file_path=rel_path)
+        except SyntaxError:
+            return []
+    if ext in (".js", ".mjs", ".cjs") and is_js_available():
+        return parse_js_functions(source, file_path=rel_path)
+    return []
 
-    for file_path in py_files:
+
+def analyze_directory(directory: str) -> list[FunctionFinding]:
+    """Parse all supported source files in a directory and return scored findings."""
+    findings: list[FunctionFinding] = []
+    source_files = collect_source_files(directory)
+
+    for file_path in source_files:
         try:
             source = Path(file_path).read_text(encoding="utf-8", errors="replace")
         except (OSError, UnicodeDecodeError):
             continue
 
         rel_path = os.path.relpath(file_path, directory)
-
-        try:
-            functions = parse_python_functions(source, file_path=rel_path)
-        except SyntaxError:
-            continue
+        functions = _parse_file(source, rel_path)
 
         for fn in functions:
             breakdown = score_function(fn)
