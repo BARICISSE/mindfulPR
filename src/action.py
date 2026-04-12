@@ -7,10 +7,44 @@ from dataclasses import dataclass
 from .github_client import COMMENT_MARKER, GitHubClient
 from .js_parser import is_js_available, parse_js_functions
 from .metrics import FunctionFinding, aggregate_score, rank_findings, score_function
-from .parser import parse_python_functions
+from .parser import FunctionMetrics, parse_python_functions
 from .suggestions import deterministic_suggestions
 
 SUPPORTED_EXTENSIONS = {".py", ".js", ".mjs", ".cjs"}
+
+# Thresholds: (green_max, yellow_max) — above yellow_max is red
+_THRESHOLDS = {
+    "vars": (5, 7),
+    "nesting": (2, 3),
+    "cc": (5, 10),
+    "loc": (20, 40),
+}
+
+
+def _badge(label: str, value: int, key: str) -> str:
+    green_max, yellow_max = _THRESHOLDS[key]
+    if value <= green_max:
+        color = "brightgreen"
+    elif value <= yellow_max:
+        color = "yellow"
+    else:
+        color = "red"
+    return f"![{label}](https://img.shields.io/badge/{label}-{value}-{color})"
+
+
+def _score_badge(score: int) -> str:
+    if score <= 33:
+        color = "brightgreen"
+    elif score <= 66:
+        color = "yellow"
+    else:
+        color = "red"
+    return f"![score](https://img.shields.io/badge/score-{score}%2F100-{color})"
+
+
+def _band_badge(band: str) -> str:
+    colors = {"LOW": "brightgreen", "MEDIUM": "yellow", "HIGH": "red"}
+    return f"![band](https://img.shields.io/badge/{band}-{colors.get(band, 'lightgrey')})"
 
 
 @dataclass(frozen=True)
@@ -75,9 +109,9 @@ def build_summary_comment(findings: list[FunctionFinding]) -> str:
         COMMENT_MARKER,
         "## MindfulPR Cognitive Load Summary",
         "",
-        f"- Overall cognitive load score: **{overall_score}/100**",
+        f"- Overall cognitive load score: {_score_badge(overall_score)}",
         f"- Functions analyzed: **{len(findings)}**",
-        f"- Risk bands: **HIGH {risk_counts['HIGH']}** | **MEDIUM {risk_counts['MEDIUM']}** | **LOW {risk_counts['LOW']}**",
+        f"- Risk bands: {_band_badge('HIGH')} **{risk_counts['HIGH']}** | {_band_badge('MEDIUM')} **{risk_counts['MEDIUM']}** | {_band_badge('LOW')} **{risk_counts['LOW']}**",
         "",
         "This report maps code structure to likely review effort using working-memory and cognitive-load signals.",
         "",
@@ -86,9 +120,7 @@ def build_summary_comment(findings: list[FunctionFinding]) -> str:
     if not findings:
         lines.extend(
             [
-                "No Python functions were detected in this pull request.",
-                "",
-                "If this PR modifies non-Python files, language support can be expanded in a later phase.",
+                "No Python or JavaScript functions were detected in this pull request.",
             ]
         )
         return "\n".join(lines)
@@ -98,7 +130,7 @@ def build_summary_comment(findings: list[FunctionFinding]) -> str:
             "### Highest Load Functions",
             "",
             "| File | Function | Score | Vars | Nesting | Complexity | LOC | Band |",
-            "| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- |",
         ]
     )
 
@@ -106,10 +138,14 @@ def build_summary_comment(findings: list[FunctionFinding]) -> str:
         metrics = finding.metrics
         breakdown = finding.breakdown
         lines.append(
-            "| "
-            f"`{metrics.file_path}` | `{metrics.qualified_name}` | {breakdown.score} "
-            f"| {metrics.variable_count} | {metrics.max_nesting_depth} "
-            f"| {metrics.cyclomatic_complexity} | {metrics.loc} | **{breakdown.band}** |"
+            f"| `{metrics.file_path}` "
+            f"| `{metrics.qualified_name}` "
+            f"| {_score_badge(breakdown.score)} "
+            f"| {_badge('vars', metrics.variable_count, 'vars')} "
+            f"| {_badge('nesting', metrics.max_nesting_depth, 'nesting')} "
+            f"| {_badge('CC', metrics.cyclomatic_complexity, 'cc')} "
+            f"| {_badge('LOC', metrics.loc, 'loc')} "
+            f"| {_band_badge(breakdown.band)} |"
         )
 
     high_load = [finding for finding in findings if finding.breakdown.band == "HIGH"]
